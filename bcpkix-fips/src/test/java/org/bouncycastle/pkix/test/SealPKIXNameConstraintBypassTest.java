@@ -309,12 +309,11 @@ public class SealPKIXNameConstraintBypassTest
      * End to end: a trailing dot (or an extra empty label) on a subject alternative name must not let
      * a certificate escape the excluded subtrees of its name-constrained issuer.
      * <p>
-     * This version's PKIXCertPathReviewer applies the accumulated name constraints to every
-     * certificate of the path except the target one (index 0) - applying them to the leaf as well is
-     * a separate fix, not part of this one. The names under test are therefore carried by a
-     * subordinate CA directly below the constrained intermediate (index 1, the last certificate this
-     * reviewer checks) as well as by the leaf it issues, and the violation is reported against that
-     * subordinate CA.
+     * The names under test are carried by a subordinate CA directly below the constrained
+     * intermediate (index 1) as well as by the leaf it issues. The reviewer stops at the first
+     * violation it finds, walking from the trust anchor towards the leaf, so the violation is reported
+     * against that subordinate CA. (Applying the constraints to the leaf itself, index 0, is covered
+     * by SealPKIXCertPathReviewerLeafTest.)
      */
     @Test
     public void testPKIXCertPathReviewerTrailingDotExcluded()
