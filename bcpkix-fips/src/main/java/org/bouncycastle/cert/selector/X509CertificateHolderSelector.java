@@ -6,6 +6,7 @@ import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.cms.IssuerAndSerialNumber;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.cert.X500NameUtils;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.Selector;
@@ -102,7 +103,7 @@ public class X509CertificateHolderSelector
 
         return Arrays.areEqual(subjectKeyId, id.subjectKeyId)
             && equalsObj(this.serialNumber, id.serialNumber)
-            && equalsObj(this.issuer, id.issuer);
+            && X500NameUtils.areEqual(this.issuer, id.issuer);
     }
 
     private boolean equalsObj(Object a, Object b)
@@ -120,8 +121,9 @@ public class X509CertificateHolderSelector
             {
                 IssuerAndSerialNumber iAndS = new IssuerAndSerialNumber(certHldr.toASN1Structure());
 
-                return iAndS.getName().equals(this.issuer)
-                    && iAndS.getSerialNumber().hasValue(this.serialNumber);
+                // the serial first: it is a cheap reject, the name comparison is not
+                return iAndS.getSerialNumber().hasValue(this.serialNumber)
+                    && X500NameUtils.areEqual(iAndS.getName(), this.issuer);
             }
             else if (subjectKeyId != null)
             {

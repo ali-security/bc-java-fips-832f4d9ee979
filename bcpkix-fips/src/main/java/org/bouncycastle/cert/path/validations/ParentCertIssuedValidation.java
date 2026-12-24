@@ -8,6 +8,7 @@ import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.cert.CertException;
+import org.bouncycastle.cert.X500NameUtils;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.X509ContentVerifierProviderBuilder;
 import org.bouncycastle.cert.path.CertPathValidation;
@@ -35,7 +36,7 @@ public class ParentCertIssuedValidation
     {
         if (workingIssuerName != null)
         {
-           if (!workingIssuerName.equals(certificate.getIssuer()))
+           if (!X500NameUtils.areEqual(workingIssuerName, certificate.getIssuer()))
            {
                throw new CertPathValidationException("Certificate issue does not match parent");
            }

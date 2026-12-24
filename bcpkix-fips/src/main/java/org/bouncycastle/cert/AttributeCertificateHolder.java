@@ -200,7 +200,7 @@ public class AttributeCertificateHolder
 
             if (gn.getTagNo() == GeneralName.directoryName)
             {
-                if (X500Name.getInstance(gn.getName()).equals(subject))
+                if (X500NameUtils.areEqual(X500Name.getInstance(gn.getName()), subject))
                 {
                     return true;
                 }

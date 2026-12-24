@@ -4,6 +4,7 @@ import java.util.Collection;
 import java.util.Iterator;
 
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.X500NameUtils;
 import org.bouncycastle.cert.X509CRLHolder;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.path.CertPathValidation;
@@ -35,7 +36,7 @@ public class CRLValidation
             {
                 X509CRLHolder crl = (X509CRLHolder)obj;
 
-                return (crl.getIssuer().equals(workingIssuerName));
+                return X500NameUtils.areEqual(crl.getIssuer(), workingIssuerName);
             }
 
             public Object clone()

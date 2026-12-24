@@ -44,6 +44,7 @@ import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.asn1.x509.IssuingDistributionPoint;
+import org.bouncycastle.cert.X500NameUtils;
 import org.bouncycastle.jcajce.PKIXCRLStore;
 import org.bouncycastle.jcajce.PKIXCRLStoreSelector;
 import org.bouncycastle.jcajce.PKIXCertStoreSelector;
@@ -318,7 +319,7 @@ class RevocationUtilities
         if (!isIndirect)
         {
             X500Name crlIssuer = getIssuer(crl);
-            if (!x509CertIssuer.equals(crlIssuer))
+            if (!X500NameUtils.areEqual(x509CertIssuer, crlIssuer))
             {
                 return;
             }
@@ -344,7 +345,7 @@ class RevocationUtilities
                 expectedCertIssuer = getX500Name(certificateIssuer);
             }
 
-            if (!x509CertIssuer.equals(expectedCertIssuer))
+            if (!X500NameUtils.areEqual(x509CertIssuer, expectedCertIssuer))
             {
                 return;
             }

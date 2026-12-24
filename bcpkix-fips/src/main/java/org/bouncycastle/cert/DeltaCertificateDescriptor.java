@@ -217,7 +217,7 @@ public class DeltaCertificateDescriptor
         }
 
         X500Name issuer = descriptor.getIssuer();
-        if (issuer != null && issuer.equals(tbsCertificate.getIssuer()))
+        if (issuer != null && X500NameUtils.areEqual(issuer, tbsCertificate.getIssuer()))
         {
             issuer = null;
         }
@@ -229,7 +229,7 @@ public class DeltaCertificateDescriptor
         }
 
         X500Name subject = descriptor.getSubject();
-        if (subject != null && subject.equals(tbsCertificate.getSubject()))
+        if (subject != null && X500NameUtils.areEqual(subject, tbsCertificate.getSubject()))
         {
             subject = null;
         }

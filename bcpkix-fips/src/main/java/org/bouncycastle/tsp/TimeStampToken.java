@@ -28,6 +28,7 @@ import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.Certificate;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.IssuerSerial;
+import org.bouncycastle.cert.X500NameUtils;
 import org.bouncycastle.cert.X509AttributeCertificateHolder;
 import org.bouncycastle.cert.X509CRLHolder;
 import org.bouncycastle.cert.X509CertificateHolder;
@@ -360,7 +361,7 @@ public class TimeStampToken
                 for (int i = 0; i != names.length; i++)
                 {
                     if (names[i].getTagNo() == GeneralName.directoryName &&
-                        X500Name.getInstance(names[i].getName()).equals(c.getIssuer()))
+                        X500NameUtils.areEqual(X500Name.getInstance(names[i].getName()), c.getIssuer()))
                     {
                         found = true;
                         break;

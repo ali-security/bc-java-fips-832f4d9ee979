@@ -21,6 +21,7 @@ import org.bouncycastle.asn1.x509.Extensions;
 import org.bouncycastle.asn1.x509.ExtensionsGenerator;
 import org.bouncycastle.asn1.x509.SubjectPublicKeyInfo;
 import org.bouncycastle.asn1.x509.TBSCertificate;
+import org.bouncycastle.cert.X500NameUtils;
 
 /**
  * <pre>
@@ -227,7 +228,7 @@ class DeltaCertificateDescriptor
         }
 
         X500Name issuer = descriptor.getIssuer();
-        if (issuer != null && issuer.equals(tbsCertificate.getIssuer()))
+        if (issuer != null && X500NameUtils.areEqual(issuer, tbsCertificate.getIssuer()))
         {
             issuer = null;
         }
@@ -239,7 +240,7 @@ class DeltaCertificateDescriptor
         }
 
         X500Name subject = descriptor.getSubject();
-        if (subject != null && subject.equals(tbsCertificate.getSubject()))
+        if (subject != null && X500NameUtils.areEqual(subject, tbsCertificate.getSubject()))
         {
             subject = null;
         }

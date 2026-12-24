@@ -5,6 +5,7 @@ import java.math.BigInteger;
 import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
+import org.bouncycastle.cert.X500NameUtils;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.path.CertPathValidation;
 import org.bouncycastle.cert.path.CertPathValidationContext;
@@ -49,7 +50,7 @@ public class BasicConstraintsValidation
         // if the certificate is not self-issued (see § 4.2.1.9 and § 6.1.4 (l) of RFC 5280),
         // it "uses up" one path length unit.
         // NOTE: self-issued != self-signed. We only need to compare subject DN and issuer DN here.
-        if (maxPathLength != null && !certificate.getSubject().equals(certificate.getIssuer()))
+        if (maxPathLength != null && !X500NameUtils.areEqual(certificate.getSubject(), certificate.getIssuer()))
         {
             if (maxPathLength.intValue() < 0)
             {
