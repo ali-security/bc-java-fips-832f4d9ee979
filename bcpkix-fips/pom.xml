@@ -50,6 +50,9 @@
     </dependencies>
 
     <properties>
+        <!-- The published 2.1.10 manifest imports org.bouncycastle.* at version="[2.1.0,2.2.0)"; the
+             repackaging's root pom sets 2.1.1, which would narrow the OSGi import range. -->
+        <bcfips-version>2.1.0</bcfips-version>
         <packages>org.bouncycastle.{cert|cmc|cms|dvcs|eac|est|its|mime|mozilla|openssl|operator|pkcs|pkix|tsp|voms}.*</packages>
     </properties>
     <build>
@@ -67,6 +70,9 @@
                         <Application-Name>Bouncy Castle FIPS PKIX API</Application-Name>
                         <Automatic-Module-Name>org.bouncycastle.fips.pkix</Automatic-Module-Name>
                         <Implementation-Version>${project.version}</Implementation-Version>
+                        <!-- The published manifest carries none of these headers (bnd adds them from the pom
+                             and from the META-INF/versions/9 layer). -->
+                        <_removeheaders>Bundle-Description,Bundle-License,Private-Package</_removeheaders>
                         <Export-Package>
                             ${packages}
                         </Export-Package>

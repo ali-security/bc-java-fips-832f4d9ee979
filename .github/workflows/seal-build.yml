@@ -1,0 +1,181 @@
+name: seal-build
+
+# Build and test bcpkix-fips on the ali-security fork. The repackaging repo ships no CI,
+# so this follows its README "How to build": JDK 1.8 and 9 registered as Maven toolchains
+# (bcpkix-fips has only the java9 module-info layer), then `mvn package` for the module.
+#
+# The module pom declares only bc-fips and bcutil-fips (kept exactly as upstream wrote them),
+# but two things the release was built with live outside that pom:
+#  - bcpqc-fips: JceCMSKEMKeyWrapper/JceCMSKEMKeyUnwrapper import org.bouncycastle.pqc.jcajce.*
+#    and module-info has "requires static org.bouncycastle.fips.bcpqc". It is compile-time only,
+#    so the toolchain javac wrappers below append the Central bcpqc-fips jar to the
+#    -classpath/--module-path that maven-compiler-plugin hands javac.
+#  - junit: the repackaging ships no test suite and no test dependencies, so the Seal* JUnit 4
+#    tests under bcpkix-fips/src/test/java are compiled and run in the "Run tests" step with
+#    javac + org.junit.runner.JUnitCore on an explicit classpath against the built jar.
+on:
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: "Comma-separated test classes (simple or fully-qualified names, globs allowed); empty runs the full suite"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      BCPQC_FIPS_VERSION: "2.1.0"
+      JUNIT_VERSION: "4.13.2"
+      HAMCREST_VERSION: "1.3"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 8 and 9 (toolchains)
+        uses: actions/setup-java@v4
+        with:
+          distribution: zulu
+          java-version: |
+            8
+            9
+          cache: maven
+
+      - name: Set up JDK 17 (Maven runtime; the release was built by 17.0.16)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17.0.16"
+          cache: maven
+
+      - name: Cache Maven 3.9.11
+        id: mvn-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/apache-maven-3.9.11
+          key: apache-maven-3.9.11-${{ runner.os }}
+
+      - name: Install Maven 3.9.11
+        if: steps.mvn-cache.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL https://archive.apache.org/dist/maven/maven-3/3.9.11/binaries/apache-maven-3.9.11-bin.tar.gz | tar xz -C ~
+
+      - name: Put Maven on PATH
+        run: |
+          echo "$HOME/apache-maven-3.9.11/bin" >> "$GITHUB_PATH"
+
+      - name: Cache compile/test-only jars
+        uses: actions/cache@v4
+        with:
+          path: ~/seal-lib
+          key: seal-lib-bcpqc-fips-${{ env.BCPQC_FIPS_VERSION }}-junit-${{ env.JUNIT_VERSION }}-hamcrest-${{ env.HAMCREST_VERSION }}
+
+      - name: Fetch bcpqc-fips, junit and hamcrest from Maven Central
+        run: |
+          mkdir -p ~/seal-lib
+          cd ~/seal-lib
+          C=https://repo1.maven.org/maven2
+          [ -f bcpqc-fips.jar ] || curl -fsSL -o bcpqc-fips.jar "$C/org/bouncycastle/bcpqc-fips/$BCPQC_FIPS_VERSION/bcpqc-fips-$BCPQC_FIPS_VERSION.jar"
+          [ -f junit.jar ] || curl -fsSL -o junit.jar "$C/junit/junit/$JUNIT_VERSION/junit-$JUNIT_VERSION.jar"
+          [ -f hamcrest-core.jar ] || curl -fsSL -o hamcrest-core.jar "$C/org/hamcrest/hamcrest-core/$HAMCREST_VERSION/hamcrest-core-$HAMCREST_VERSION.jar"
+          ls -l
+
+      - name: Register toolchains (javac wrappers add bcpqc-fips)
+        run: |
+          for v in 8 9; do
+            eval real="\$JAVA_HOME_${v}_X64"
+            mkdir -p ~/seal-jdk$v/bin
+            # Forward to the real JDK javac; append the compile-time-only bcpqc-fips jar to the
+            # path given after -classpath/--module-path, either inline or in plexus' @argfile.
+            cat > ~/seal-jdk$v/bin/javac <<EOF
+          #!/usr/bin/env bash
+          real="$real/bin/javac"
+          pqc="$HOME/seal-lib/bcpqc-fips.jar"
+          EOF
+            cat >> ~/seal-jdk$v/bin/javac <<'EOF'
+          args=(); prev=""
+          for a in "$@"; do
+            case "$prev" in -classpath|-cp|--class-path|--module-path|-p) a="$a:$pqc";; esac
+            if [[ "$a" == @* && -f "${a#@}" ]]; then
+              f="${a#@}"; g="$f.seal"
+              awk -v pqc="$pqc" 'prev ~ /^"?(-classpath|-cp|--class-path|--module-path|-p)"?$/ { if ($0 ~ /"$/) sub(/"$/, ":" pqc "\""); else $0 = $0 ":" pqc } { print; prev = $0 }' "$f" > "$g"
+              a="@$g"
+            fi
+            args+=("$a"); prev="$a"
+          done
+          exec "$real" "${args[@]}"
+          EOF
+            chmod +x ~/seal-jdk$v/bin/javac
+            ln -sf "$real/bin/java" ~/seal-jdk$v/bin/java
+          done
+          mkdir -p ~/.m2
+          cat > ~/.m2/toolchains.xml <<EOF
+          <toolchains>
+            <toolchain><type>jdk</type><provides><version>1.8</version></provides>
+              <configuration><jdkHome>$HOME/seal-jdk8</jdkHome></configuration></toolchain>
+            <toolchain><type>jdk</type><provides><version>9</version></provides>
+              <configuration><jdkHome>$HOME/seal-jdk9</jdkHome></configuration></toolchain>
+          </toolchains>
+          EOF
+          cat ~/.m2/toolchains.xml
+          cat ~/seal-jdk9/bin/javac
+
+      - name: Build bcpkix-fips
+        run: |
+          mvn -v
+          # Maven's own test phase is not used: the pom has no junit dependency, so the Seal*
+          # tests are compiled and run against the packaged jar in the next step.
+          mvn -B -ntp -pl bcpkix-fips package -Dmaven.test.skip=true
+          mvn -B -ntp -q -pl bcpkix-fips dependency:build-classpath -Dmdep.outputFile="$RUNNER_TEMP/deps.cp"
+          echo "Resolved compile classpath:"; tr ':' '\n' < "$RUNNER_TEMP/deps.cp"
+          ls -l bcpkix-fips/target/bcpkix-fips-2.1.10.jar
+
+      - name: Run tests (JUnit 4 on JDK 8 against the built jar)
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          set -euo pipefail
+          JAVA8="$JAVA_HOME_8_X64/bin"
+          OUT="$RUNNER_TEMP/seal-test"
+          rm -rf "$OUT"; mkdir -p "$OUT/classes" "$OUT/reports"
+          CP="$PWD/bcpkix-fips/target/bcpkix-fips-2.1.10.jar:$(cat "$RUNNER_TEMP/deps.cp"):$HOME/seal-lib/junit.jar:$HOME/seal-lib/hamcrest-core.jar"
+          SRC=bcpkix-fips/src/test/java
+          find "$SRC" -name '*.java' > "$OUT/sources.txt"
+          "$JAVA8/javac" -nowarn -encoding UTF-8 -source 1.8 -target 1.8 -d "$OUT/classes" -cp "$CP" @"$OUT/sources.txt"
+          classes=$(cd "$SRC" && grep -rl --include='*Test.java' '@Test' . | sed 's#^\./##; s#\.java$##; s#/#.#g' | sort)
+          if [ -n "$TEST_FILTER" ]; then
+            set -f  # selectors are class-name patterns, not file globs
+            sel=""
+            for f in ${TEST_FILTER//,/ }; do
+              f="${f%%#*}"
+              for c in $classes; do case "$c" in $f|*.$f) sel="$sel $c";; esac; done
+            done
+            classes=$(echo $sel | tr ' ' '\n' | sort -u)
+            echo "test-filter '$TEST_FILTER' selected: $classes"
+          fi
+          [ -n "$classes" ] || { echo "No test classes selected"; exit 1; }
+          total=0; failures=0; failed_classes=""; lines=""
+          for c in $classes; do
+            if "$JAVA8/java" -cp "$OUT/classes:$CP" org.junit.runner.JUnitCore "$c" > "$OUT/reports/$c.txt" 2>&1; then
+              n=$(sed -n 's/^OK (\([0-9]*\) tests*)$/\1/p' "$OUT/reports/$c.txt")
+              lines="$lines"$'\n'"PASS $c: $n tests run, $n passed"
+            else
+              cat "$OUT/reports/$c.txt"
+              n=$(sed -n 's/^Tests run: \([0-9]*\),.*/\1/p' "$OUT/reports/$c.txt")
+              fl=$(sed -n 's/^Tests run: [0-9]*,  Failures: \([0-9]*\)$/\1/p' "$OUT/reports/$c.txt")
+              failures=$((failures + ${fl:-1})); failed_classes="$failed_classes $c"
+              lines="$lines"$'\n'"FAIL $c: ${n:-?} tests run, ${fl:-?} failed"
+            fi
+            total=$((total + ${n:-0}))
+          done
+          echo "===================== Seal JUnit results (JDK 8) ====================="
+          echo "$lines" | sed '/^$/d'
+          echo "Tests run: $total, Passed: $((total - failures)), Failures: $failures, Skipped: 0"
+          [ "$failures" -eq 0 ] || { echo "FAILED classes:$failed_classes"; exit 1; }
+
+      - name: Upload jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: bcpkix-fips-jar
+          path: bcpkix-fips/target/bcpkix-fips-2.1.10.jar
+          if-no-files-found: error
