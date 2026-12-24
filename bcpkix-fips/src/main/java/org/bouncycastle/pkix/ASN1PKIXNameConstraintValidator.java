@@ -23,6 +23,7 @@ import org.bouncycastle.asn1.x509.NameConstraintValidatorException;
 import org.bouncycastle.asn1.x509.OtherName;
 import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.Integers;
+import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Strings;
 import org.bouncycastle.util.encoders.Hex;
 
@@ -803,6 +804,26 @@ class ASN1PKIXNameConstraintValidator
         return new byte[][]{min1, max1, min2, max2};
     }
 
+    // core Properties.X509_ALLOW_LENIENT_RFC822_NAME ships in bcprov: same key, held here
+    private static final String X509_ALLOW_LENIENT_RFC822_NAME = "org.bouncycastle.x509.allow_lenient_rfc822_name";
+
+    /**
+     * A tested rfc822Name must have exactly one '@': a quoted local part may legally contain '@'
+     * (RFC 5321 sec. 4.1.2), so a value with more than one is ambiguous and could be split into the
+     * wrong host, evading a constraint. Fail closed rather than guess. This applies to tested names
+     * only; a constraint is matched by whole-string equality, so its '@' positions are immaterial.
+     * Skipped when the lenient property opts back in to legacy parsing.
+     */
+    private void checkEmailNotAmbiguous(String email)
+        throws NameConstraintValidatorException
+    {
+        if (email.indexOf('@') != email.lastIndexOf('@')
+            && !Properties.isOverrideSet(X509_ALLOW_LENIENT_RFC822_NAME))
+        {
+            throw new NameConstraintValidatorException("Subject email address is ambiguous (multiple '@').");
+        }
+    }
+
     private void checkPermittedEmail(Set permitted, String email)
         throws NameConstraintValidatorException
     {
@@ -810,6 +831,14 @@ class ASN1PKIXNameConstraintValidator
         {
             return;
         }
+
+        if (email.length() == 0 && permitted.size() == 0)
+        {
+            return;
+        }
+
+        checkEmailNotAmbiguous(email);
+        checkNoEmptyLabel(emailHost(email), "Subject email address host");
 
         Iterator it = permitted.iterator();
 
@@ -821,11 +850,6 @@ class ASN1PKIXNameConstraintValidator
             {
                 return;
             }
-        }
-
-        if (email.length() == 0 && permitted.size() == 0)
-        {
-            return;
         }
 
         throw new NameConstraintValidatorException(
@@ -886,6 +910,9 @@ class ASN1PKIXNameConstraintValidator
             return;
         }
 
+        checkEmailNotAmbiguous(email);
+        checkNoEmptyLabel(emailHost(email), "Subject email address host");
+
         Iterator it = excluded.iterator();
 
         while (it.hasNext())
@@ -898,6 +925,16 @@ class ASN1PKIXNameConstraintValidator
                     "Email address is from an excluded subtree.");
             }
         }
+    }
+
+    /**
+     * The host of a tested rfc822Name, which is everything past the '@' - or the whole value when
+     * there is none, the form a bare domain takes. The local part is deliberately left out, since a
+     * quoted one may legally carry the doubled dot {@link #checkNoEmptyLabel} refuses in a host.
+     */
+    private static String emailHost(String email)
+    {
+        return email.substring(email.indexOf('@') + 1);
     }
 
     /**
@@ -1015,15 +1052,18 @@ class ASN1PKIXNameConstraintValidator
 
     private boolean emailIsConstrained(String email, String constraint)
     {
-        String sub = email.substring(email.indexOf('@') + 1);
+        // RFC 1034 root-label trailing dot: the dNSName path strips it (see isDNSConstrained); apply
+        // the same canonicalisation to the rfc822Name host so a trailing dot (e.g. "user@bank.com.")
+        // cannot slip a leaf past an excluded/permitted "bank.com" constraint.
+        String sub = stripTrailingDot(email.substring(email.indexOf('@') + 1));
         // a particular mailbox
         if (constraint.indexOf('@') != -1)
         {
-            if (email.equalsIgnoreCase(constraint))
+            if (stripTrailingDot(email).equalsIgnoreCase(stripTrailingDot(constraint)))
             {
                 return true;
             }
-            if (sub.equalsIgnoreCase(constraint.substring(1)))
+            if (sub.equalsIgnoreCase(stripTrailingDot(constraint.substring(1))))
             {
                 return true;
             }
@@ -1031,13 +1071,13 @@ class ASN1PKIXNameConstraintValidator
         // on particular host
         else if (!(constraint.charAt(0) == '.'))
         {
-            if (sub.equalsIgnoreCase(constraint))
+            if (sub.equalsIgnoreCase(stripTrailingDot(constraint)))
             {
                 return true;
             }
         }
         // address in sub domain
-        else if (withinDomain(sub, constraint))
+        else if (withinDomain(sub, stripTrailingDot(constraint)))
         {
             return true;
         }
@@ -1084,6 +1124,13 @@ class ASN1PKIXNameConstraintValidator
             return;
         }
 
+        if (dns.length() == 0 && permitted.size() == 0)
+        {
+            return;
+        }
+
+        checkNoEmptyLabel(dns, "DNS name");
+
         Iterator it = permitted.iterator();
 
         while (it.hasNext())
@@ -1091,14 +1138,10 @@ class ASN1PKIXNameConstraintValidator
             String str = ((String)it.next());
 
             // is sub domain
-            if (withinDomain(dns, str) || dns.equalsIgnoreCase(str))
+            if (isDNSConstrained(dns, str))
             {
                 return;
             }
-        }
-        if (dns.length() == 0 && permitted.size() == 0)
-        {
-            return;
         }
         throw new NameConstraintValidatorException(
             "DNS is not from a permitted subtree.");
@@ -1112,6 +1155,8 @@ class ASN1PKIXNameConstraintValidator
             return;
         }
 
+        checkNoEmptyLabel(dns, "DNS name");
+
         Iterator it = excluded.iterator();
 
         while (it.hasNext())
@@ -1119,11 +1164,60 @@ class ASN1PKIXNameConstraintValidator
             String str = ((String)it.next());
 
             // is sub domain or the same
-            if (withinDomain(dns, str) || dns.equalsIgnoreCase(str))
+            if (isDNSConstrained(dns, str))
             {
                 throw new NameConstraintValidatorException(
                     "DNS is from an excluded subtree.");
             }
+        }
+    }
+
+    /**
+     * A dNSName is constrained when it equals the constraint or lies in a sub domain of it. A
+     * single RFC 1034 root-label trailing dot is canonicalised away on both sides first, so
+     * "bank.com." is the same host as "bank.com".
+     */
+    private boolean isDNSConstrained(String dns, String constraint)
+    {
+        String normDns = stripTrailingDot(dns);
+        String normConstraint = stripTrailingDot(constraint);
+
+        return withinDomain(normDns, normConstraint) || normDns.equalsIgnoreCase(normConstraint);
+    }
+
+    /**
+     * Strip a single RFC 1034 root-label trailing dot, so a fully-qualified "bank.com." compares
+     * equal to "bank.com". A lone "." (the root itself) is left alone.
+     */
+    private static String stripTrailingDot(String s)
+    {
+        if (s != null && s.length() > 1 && s.charAt(s.length() - 1) == '.')
+        {
+            return s.substring(0, s.length() - 1);
+        }
+        return s;
+    }
+
+    /**
+     * A tested host must carry no empty label. RFC 1034 sec. 3.5 admits none but the root, so the
+     * single trailing dot of a fully-qualified name is legal - and {@link #stripTrailingDot} removes
+     * it - while a leading dot, a doubled dot or a second trailing dot is not a name RFC 5280
+     * sec. 4.2.1.6 admits. Such a value is refused rather than canonicalised: deciding that
+     * "example.com.." names example.com would be this validator's guess, and a consumer resolving or
+     * comparing the name does not read it that way, so a name it cannot match is failed closed. This
+     * applies to tested names only - a constraint may legitimately begin with a dot, which is how
+     * this implementation spells "subdomains only".
+     *
+     * @param host the host part of the tested name.
+     * @param nameType how to describe the name in the exception message.
+     * @throws NameConstraintValidatorException if the host carries an empty label.
+     */
+    private static void checkNoEmptyLabel(String host, String nameType)
+        throws NameConstraintValidatorException
+    {
+        if (host.indexOf("..") >= 0 || (host.length() > 1 && host.charAt(0) == '.'))
+        {
+            throw new NameConstraintValidatorException(nameType + " has an empty label.");
         }
     }
 
@@ -1597,6 +1691,8 @@ class ASN1PKIXNameConstraintValidator
             return;
         }
 
+        checkNoEmptyLabel(extractHostFromURL(uri), "URI host");
+
         Iterator it = excluded.iterator();
 
         while (it.hasNext())
@@ -1767,6 +1863,13 @@ class ASN1PKIXNameConstraintValidator
             return;
         }
 
+        if (uri.length() == 0 && permitted.size() == 0)
+        {
+            return;
+        }
+
+        checkNoEmptyLabel(extractHostFromURL(uri), "URI host");
+
         Iterator it = permitted.iterator();
 
         while (it.hasNext())
@@ -1778,28 +1881,26 @@ class ASN1PKIXNameConstraintValidator
                 return;
             }
         }
-        if (uri.length() == 0 && permitted.size() == 0)
-        {
-            return;
-        }
         throw new NameConstraintValidatorException(
             "URI is not from a permitted subtree.");
     }
 
     private boolean isUriConstrained(String uri, String constraint)
     {
-        String host = extractHostFromURL(uri);
+        // Strip an RFC 1034 root-label trailing dot from the host, matching the dNSName path, so a
+        // URI host such as "competitor.example." cannot slip past a "competitor.example" constraint.
+        String host = stripTrailingDot(extractHostFromURL(uri));
         // a host
         if (!constraint.startsWith("."))
         {
-            if (host.equalsIgnoreCase(constraint))
+            if (host.equalsIgnoreCase(stripTrailingDot(constraint)))
             {
                 return true;
             }
         }
 
         // in sub domain or domain
-        else if (withinDomain(host, constraint))
+        else if (withinDomain(host, stripTrailingDot(constraint)))
         {
             return true;
         }
