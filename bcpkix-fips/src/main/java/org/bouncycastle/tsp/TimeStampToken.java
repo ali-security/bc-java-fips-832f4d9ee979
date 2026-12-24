@@ -4,11 +4,14 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Collection;
+import java.util.Date;
 
 import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.cms.Attribute;
 import org.bouncycastle.asn1.cms.AttributeTable;
+import org.bouncycastle.asn1.cms.CMSAttributes;
 import org.bouncycastle.asn1.cms.ContentInfo;
+import org.bouncycastle.asn1.cms.Time;
 import org.bouncycastle.asn1.ess.ESSCertID;
 import org.bouncycastle.asn1.ess.ESSCertIDv2;
 import org.bouncycastle.asn1.ess.SigningCertificate;
@@ -31,13 +34,27 @@ import org.bouncycastle.cms.SignerInformationVerifier;
 import org.bouncycastle.operator.DigestCalculator;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.util.Arrays;
+import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Store;
 
 /**
  * Carrier class for a TimeStampToken.
+ * <p>
+ * Whether the token can be trusted is decided by {@link #validate(SignerInformationVerifier)}, which also
+ * checks that a signing-time signed attribute, if present, agrees with the TSTInfo genTime to within the
+ * token's accuracy (plus a one minute allowance); that check can be disabled by setting the property
+ * "org.bouncycastle.tsp.allow_inconsistent_signing_time" to "true".
  */
 public class TimeStampToken
 {
+    /**
+     * Whether a time-stamp token whose signing-time signed attribute disagrees with the genTime of its
+     * TSTInfo is accepted. Default false. Read via {@link Properties#isOverrideSet(String)}.
+     */
+    private static final String TSP_ALLOW_INCONSISTENT_SIGNING_TIME = "org.bouncycastle.tsp.allow_inconsistent_signing_time";
+
+    private static final long SIGNING_TIME_ALLOWANCE = 60 * 1000L;
+
     CMSSignedData tsToken;
 
     SignerInformation tsaSignerInfo;
@@ -123,6 +140,43 @@ public class TimeStampToken
         }
     }
 
+    /**
+     * A signing-time signed attribute (RFC 5652 sec. 11.3) on a time-stamp token is, like genTime, the TSA's
+     * statement of when it produced the token; a token in which the two disagree was not produced as RFC 3161
+     * describes and fails validation unless the "org.bouncycastle.tsp.allow_inconsistent_signing_time" property is set.
+     */
+    private void checkSigningTime()
+        throws TSPValidationException
+    {
+        Attribute attr = tsaSignerInfo.getSignedAttributes().get(CMSAttributes.signingTime);
+
+        if (attr == null || Properties.isOverrideSet(TSP_ALLOW_INCONSISTENT_SIGNING_TIME))
+        {
+            return;
+        }
+
+        if (attr.getAttrValues().size() != 1)
+        {
+            throw new TSPValidationException("signing-time attribute MUST contain exactly one value.");
+        }
+
+        Date signingTime = Time.getInstance(attr.getAttrValues().getObjectAt(0)).getDate();
+        Date genTime = tstInfo.getGenTime();
+
+        long allowance = SIGNING_TIME_ALLOWANCE;
+        GenTimeAccuracy accuracy = tstInfo.getGenTimeAccuracy();
+        if (accuracy != null)
+        {
+            allowance += accuracy.getSeconds() * 1000L + accuracy.getMillis() + 1;
+        }
+
+        long difference = signingTime.getTime() - genTime.getTime();
+        if (difference > allowance || difference < -allowance)
+        {
+            throw new TSPValidationException("signing-time attribute does not agree with genTime.");
+        }
+    }
+
     public TimeStampTokenInfo getTimeStampInfo()
     {
         return tstInfo;
@@ -169,18 +223,25 @@ public class TimeStampToken
      * timestamp was created.
      * </p>
      * <p>
+     * A signing-time signed attribute, if present, must agree with the TSTInfo genTime to within the token's
+     * accuracy plus one minute, unless the "org.bouncycastle.tsp.allow_inconsistent_signing_time" property is set.
+     * </p>
+     * <p>
      * A successful call to validate means all the above are true.
      * </p>
      *
      * @param sigVerifier the content verifier create the objects required to verify the CMS object in the timestamp.
      * @throws TSPException if an exception occurs in processing the token.
-     * @throws TSPValidationException if the certificate or signature fail to be valid.
+     * @throws TSPValidationException if the certificate or signature fail to be valid, or the signing-time
+     * attribute disagrees with genTime.
      * @throws IllegalArgumentException if the sigVerifierProvider has no associated certificate.
      */
     public void validate(
         SignerInformationVerifier sigVerifier)
         throws TSPException, TSPValidationException
     {
+        checkSigningTime();
+
         if (!sigVerifier.hasAssociatedCertificate())
         {
             throw new IllegalArgumentException("verifier provider needs an associated certificate");
@@ -265,7 +326,8 @@ public class TimeStampToken
     /**
      * Return true if the signature on time stamp token is valid.
      * <p>
-     * Note: this is a much weaker proof of correctness than calling validate().
+     * Note: this is a much weaker proof of correctness than calling validate(); in particular it does not check
+     * the certificate binding, or that a signing-time attribute agrees with the TSTInfo genTime.
      * </p>
      *
      * @param sigVerifier the content verifier create the objects required to verify the CMS object in the timestamp.
