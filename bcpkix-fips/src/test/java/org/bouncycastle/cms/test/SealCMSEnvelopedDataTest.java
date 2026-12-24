@@ -2,6 +2,7 @@ package org.bouncycastle.cms.test;
 
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
+import java.math.BigInteger;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.security.spec.MGF1ParameterSpec;
@@ -13,9 +14,19 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
 
+import org.bouncycastle.asn1.ASN1EncodableVector;
+import org.bouncycastle.asn1.ASN1Integer;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.ASN1Sequence;
+import org.bouncycastle.asn1.DERSequence;
+import org.bouncycastle.asn1.DERSet;
 import org.bouncycastle.asn1.cms.CMSObjectIdentifiers;
+import org.bouncycastle.asn1.cms.ContentInfo;
+import org.bouncycastle.asn1.cms.EnvelopedData;
+import org.bouncycastle.asn1.cms.PasswordRecipientInfo;
+import org.bouncycastle.asn1.cms.RecipientInfo;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cms.CMSAlgorithm;
 import org.bouncycastle.cms.CMSAuthEnvelopedData;
@@ -60,6 +71,7 @@ public class SealCMSEnvelopedDataTest
     private static final String BC = SealTestUtil.BC;
     private static final byte[] MSG = SealTestUtil.message(2049);
     private static final char[] PASSWORD = "Seal-CMS-Password-0123456789".toCharArray();
+    private static final String PBE_MAX_ITERATION_COUNT = "org.bouncycastle.pbe.max_iteration_count";
 
     private static KeyPair caKp;
     private static KeyPair encKp;
@@ -324,6 +336,122 @@ public class SealCMSEnvelopedDataTest
         catch (CMSException e)
         {
             // expected
+        }
+    }
+
+    @Test
+    public void testPasswordIterationCountBound()
+        throws Exception
+    {
+        // a genuine message (iteration count 2048) decrypts while the bound is at or above its iteration
+        // count, but is refused once the bound is lowered below it.
+        CMSEnvelopedData ed = passwordEnveloped(CMSAlgorithm.AES256_CBC, PasswordRecipient.PRF.HMacSHA256);
+
+        checkPasswordRecipientAccepted(ed);
+
+        String old = System.getProperty(PBE_MAX_ITERATION_COUNT);
+        try
+        {
+            System.setProperty(PBE_MAX_ITERATION_COUNT, "2048");
+
+            checkPasswordRecipientAccepted(ed);
+
+            System.setProperty(PBE_MAX_ITERATION_COUNT, "2047");
+
+            checkPasswordRecipientRejected(ed, "iteration count (2048) greater than 2047");
+
+            System.setProperty(PBE_MAX_ITERATION_COUNT, "1");
+
+            checkPasswordRecipientRejected(ed, "iteration count (2048) greater than 1");
+        }
+        finally
+        {
+            if (old == null)
+            {
+                System.clearProperty(PBE_MAX_ITERATION_COUNT);
+            }
+            else
+            {
+                System.setProperty(PBE_MAX_ITERATION_COUNT, old);
+            }
+        }
+
+        checkPasswordRecipientAccepted(ed);
+    }
+
+    @Test
+    public void testPasswordIterationCountDefaultBound()
+        throws Exception
+    {
+        // The PBKDF2 iteration count travels in the unauthenticated PasswordRecipientInfo and the key is
+        // derived before anything is verified, so an attacker-supplied message declaring a count above the
+        // default bound must be refused before the KDF runs.
+        CMSEnvelopedData ed = withPasswordIterationCount(
+            passwordEnveloped(CMSAlgorithm.AES256_CBC, PasswordRecipient.PRF.HMacSHA256), BigInteger.valueOf(10000001));
+
+        checkPasswordRecipientRejected(ed, "iteration count (10000001) greater than 10000000");
+    }
+
+    @Test
+    public void testPasswordDodgyIterationCount()
+        throws Exception
+    {
+        // counts that do not fit in a positive int must be refused rather than truncated or passed through
+        // to the KDF as a negative value.
+        CMSEnvelopedData ed = withPasswordIterationCount(
+            passwordEnveloped(CMSAlgorithm.AES256_CBC, PasswordRecipient.PRF.HMacSHA256), BigInteger.ONE.shiftLeft(31));
+
+        checkPasswordRecipientRejected(ed, "iteration count (2147483648) greater than 10000000");
+
+        ed = withPasswordIterationCount(
+            passwordEnveloped(CMSAlgorithm.AES256_CBC, PasswordRecipient.PRF.HMacSHA256), BigInteger.valueOf(-1));
+
+        checkPasswordRecipientRejected(ed, "iteration count (-1) greater than 10000000");
+    }
+
+    private static CMSEnvelopedData withPasswordIterationCount(CMSEnvelopedData ed, BigInteger iterationCount)
+        throws Exception
+    {
+        ContentInfo contentInfo = ed.toASN1Structure();
+        EnvelopedData envData = EnvelopedData.getInstance(contentInfo.getContent());
+        PasswordRecipientInfo pwri = PasswordRecipientInfo.getInstance(RecipientInfo.getInstance(envData.getRecipientInfos().getObjectAt(0)).getInfo());
+
+        // replace the iterationCount of the PBKDF2-params, keeping the salt and any keyLength/prf as generated.
+        ASN1Sequence kdfParams = ASN1Sequence.getInstance(pwri.getKeyDerivationAlgorithm().getParameters());
+        ASN1EncodableVector v = new ASN1EncodableVector();
+        for (int i = 0; i != kdfParams.size(); i++)
+        {
+            v.add(i == 1 ? new ASN1Integer(iterationCount) : kdfParams.getObjectAt(i));
+        }
+
+        AlgorithmIdentifier kdf = new AlgorithmIdentifier(pwri.getKeyDerivationAlgorithm().getAlgorithm(), new DERSequence(v));
+        RecipientInfo dodgy = new RecipientInfo(new PasswordRecipientInfo(kdf, pwri.getKeyEncryptionAlgorithm(), pwri.getEncryptedKey()));
+
+        return roundTripEncoding(new CMSEnvelopedData(new ContentInfo(contentInfo.getContentType(),
+            new EnvelopedData(envData.getOriginatorInfo(), new DERSet(dodgy), envData.getEncryptedContentInfo(), envData.getUnprotectedAttrs()))));
+    }
+
+    private static void checkPasswordRecipientAccepted(CMSEnvelopedData ed)
+        throws Exception
+    {
+        RecipientInformation recipient = single(ed.getRecipientInfos());
+
+        Assert.assertArrayEquals(MSG, recipient.getContent(new JcePasswordEnvelopedRecipient(PASSWORD).setProvider(BC)));
+    }
+
+    private static void checkPasswordRecipientRejected(CMSEnvelopedData ed, String expected)
+        throws Exception
+    {
+        RecipientInformation recipient = single(ed.getRecipientInfos());
+
+        try
+        {
+            recipient.getContent(new JcePasswordEnvelopedRecipient(PASSWORD).setProvider(BC));
+            Assert.fail("JCE password recipient accepted out of bounds iteration count");
+        }
+        catch (CMSException e)
+        {
+            Assert.assertEquals(expected, e.getMessage());
         }
     }
 

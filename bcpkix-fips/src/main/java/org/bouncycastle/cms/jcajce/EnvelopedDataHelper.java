@@ -1,6 +1,7 @@
 package org.bouncycastle.cms.jcajce;
 
 import java.io.IOException;
+import java.math.BigInteger;
 import java.security.AlgorithmParameterGenerator;
 import java.security.AlgorithmParameters;
 import java.security.GeneralSecurityException;
@@ -58,12 +59,16 @@ import org.bouncycastle.operator.SecretKeySizeProvider;
 import org.bouncycastle.operator.SymmetricKeyUnwrapper;
 import org.bouncycastle.operator.jcajce.JceAsymmetricKeyUnwrapper;
 import org.bouncycastle.operator.jcajce.JceKTSKeyUnwrapper;
+import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Strings;
 
 public class EnvelopedDataHelper
 {
     protected static final SecretKeySizeProvider KEY_SIZE_PROVIDER = DefaultSecretKeySizeProvider.INSTANCE;
     private static final byte[] hkdfSalt = Strings.toByteArray("The Cryptographic Message Syntax");
+
+    // Upper bound on the PBKDF2 iteration count honoured on decryption (default 10,000,000).
+    private static final String PBE_MAX_ITERATION_COUNT = "org.bouncycastle.pbe.max_iteration_count";
 
     private static final Set authEnvelopedAlgorithms = new HashSet();
 
@@ -770,6 +775,18 @@ public class EnvelopedDataHelper
     {
         PBKDF2Params params = PBKDF2Params.getInstance(derivationAlgorithm.getParameters());
 
+        // The PBKDF2 iteration count comes from the keyDerivationAlgorithm of the PasswordRecipientInfo
+        // (RFC 5652 sec. 6.2.4; RFC 3211 sec. 2.1 mandates PBKDF2) and is both attacker-supplied and
+        // unauthenticated - EnvelopedData carries no integrity protection, so the KDF runs before anything
+        // is verified, and RFC 8018 App. A.2 permits iterationCount up to MAX on the wire. Bound it (default
+        // 10,000,000, the count RFC 8018 sec. 4.2 deems appropriate for especially critical keys) to cap CPU cost.
+        BigInteger iterationCount = params.getIterationCount();
+        long max = Properties.asInteger(PBE_MAX_ITERATION_COUNT, 10000000);
+        if (iterationCount.signum() < 0 || iterationCount.bitLength() > 31 || iterationCount.longValue() > max)
+        {
+            throw new CMSException("iteration count (" + iterationCount + ") greater than " + max);
+        }
+
         try
         {
             SecretKeyFactory keyFact;
@@ -783,7 +800,7 @@ public class EnvelopedDataHelper
                 keyFact = helper.createSecretKeyFactory((String)PBKDF2_ALG_NAMES.get(params.getPrf()));
             }
 
-            SecretKey key = keyFact.generateSecret(new PBEKeySpec(password, params.getSalt(), params.getIterationCount().intValue(), keySize));
+            SecretKey key = keyFact.generateSecret(new PBEKeySpec(password, params.getSalt(), iterationCount.intValue(), keySize));
 
             return key.getEncoded();
         }
