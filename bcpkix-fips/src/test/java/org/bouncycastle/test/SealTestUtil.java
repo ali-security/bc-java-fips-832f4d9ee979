@@ -1,5 +1,7 @@
 package org.bouncycastle.test;
 
+import java.io.IOException;
+import java.io.OutputStream;
 import java.math.BigInteger;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
@@ -7,12 +9,20 @@ import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.Security;
+import java.security.Signature;
+import java.security.SignatureException;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
 import java.util.Date;
 import java.util.concurrent.atomic.AtomicLong;
 
+import org.bouncycastle.asn1.ASN1EncodableVector;
+import org.bouncycastle.asn1.ASN1Encoding;
+import org.bouncycastle.asn1.DERBitString;
+import org.bouncycastle.asn1.DERSequence;
+import org.bouncycastle.asn1.misc.MiscObjectIdentifiers;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.BasicConstraints;
 import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.asn1.x509.KeyUsage;
@@ -27,6 +37,7 @@ import org.bouncycastle.crypto.fips.FipsDRBG;
 import org.bouncycastle.crypto.util.BasicEntropySourceProvider;
 import org.bouncycastle.jcajce.provider.BouncyCastleFipsProvider;
 import org.bouncycastle.operator.ContentSigner;
+import org.bouncycastle.operator.DefaultSignatureAlgorithmIdentifierFinder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
 /**
@@ -198,6 +209,85 @@ public final class SealTestUtil
         throws Exception
     {
         return new JcaContentSignerBuilder(sigAlgFor(key)).setProvider(BC).build(key);
+    }
+
+    /**
+     * A legacy id_alg_composite signer: the algorithm parameters carry one signature AlgorithmIdentifier
+     * per component key and the signature is a SEQUENCE holding one BIT STRING per component, in key order.
+     * Composite signing is disabled in this distribution's JcaContentSignerBuilder, so tests build it here.
+     */
+    public static ContentSigner compositeSigner(PrivateKey... keys)
+        throws Exception
+    {
+        installProvider();
+
+        DefaultSignatureAlgorithmIdentifierFinder algFinder = new DefaultSignatureAlgorithmIdentifierFinder();
+        ASN1EncodableVector algIds = new ASN1EncodableVector();
+        final Signature[] sigs = new Signature[keys.length];
+        for (int i = 0; i != keys.length; i++)
+        {
+            String sigAlg = sigAlgFor(keys[i]);
+            algIds.add(algFinder.find(sigAlg));
+            sigs[i] = Signature.getInstance(sigAlg, BC);
+            sigs[i].initSign(keys[i]);
+        }
+
+        final AlgorithmIdentifier compAlgId = new AlgorithmIdentifier(MiscObjectIdentifiers.id_alg_composite,
+            new DERSequence(algIds));
+        final OutputStream sOut = new OutputStream()
+        {
+            public void write(int b)
+                throws IOException
+            {
+                write(new byte[]{(byte)b}, 0, 1);
+            }
+
+            public void write(byte[] b, int off, int len)
+                throws IOException
+            {
+                try
+                {
+                    for (int i = 0; i != sigs.length; i++)
+                    {
+                        sigs[i].update(b, off, len);
+                    }
+                }
+                catch (SignatureException e)
+                {
+                    throw new IOException(e.getMessage());
+                }
+            }
+        };
+
+        return new ContentSigner()
+        {
+            public AlgorithmIdentifier getAlgorithmIdentifier()
+            {
+                return compAlgId;
+            }
+
+            public OutputStream getOutputStream()
+            {
+                return sOut;
+            }
+
+            public byte[] getSignature()
+            {
+                try
+                {
+                    ASN1EncodableVector v = new ASN1EncodableVector();
+                    for (int i = 0; i != sigs.length; i++)
+                    {
+                        v.add(new DERBitString(sigs[i].sign()));
+                    }
+                    return new DERSequence(v).getEncoded(ASN1Encoding.DER);
+                }
+                catch (Exception e)
+                {
+                    throw new IllegalStateException("unable to create composite signature: " + e.getMessage(), e);
+                }
+            }
+        };
     }
 
     public static Date daysFromNow(int days)
