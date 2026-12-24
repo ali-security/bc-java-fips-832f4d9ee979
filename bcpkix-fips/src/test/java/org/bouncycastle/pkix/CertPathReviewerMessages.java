@@ -31,6 +31,7 @@ public class CertPathReviewerMessages
         { "aACompromise", "AA compromise" },
         { "CertPathReviewer.certRevoked.text", "The certificate was revoked at {0}. The reason was {1}." },
         { "CertPathReviewer.crlVerifyFailed.text", "CRL checking failed: CRL signature is invalid." },
+        { "CertPathReviewer.loadCrlDistPointError.text", "Error loading the CRL distribution point {0}: {1}" },
         { "CertPathReviewer.noBaseCRL.text", "CRL checking failed: no base CRL found for the delta CRL." },
         { "CertPathReviewer.noValidCrlFound.text", "CRL checking failed: no valid CRL found." },
         { "CertPathReviewer.crlUnsupportedCriticalExt.text", "CRL checking failed: the CRL contains an unsupported critical extension." },
