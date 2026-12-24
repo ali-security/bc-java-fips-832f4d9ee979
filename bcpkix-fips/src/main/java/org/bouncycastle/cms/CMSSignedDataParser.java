@@ -7,7 +7,6 @@ import java.io.OutputStream;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -37,6 +36,7 @@ import org.bouncycastle.operator.DefaultDigestAlgorithmIdentifierFinder;
 import org.bouncycastle.operator.DigestCalculator;
 import org.bouncycastle.operator.DigestCalculatorProvider;
 import org.bouncycastle.operator.OperatorCreationException;
+import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Store;
 import org.bouncycastle.util.io.Streams;
 
@@ -152,7 +152,8 @@ public class CMSSignedDataParser
             ASN1SetParser digAlgs = _signedData.getDigestAlgorithms();
             ASN1Encodable  o;
 
-            Set<AlgorithmIdentifier> algSet = new HashSet<AlgorithmIdentifier>();
+            Set<AlgorithmIdentifier> algSet = CMSUtils.algorithmIdentifierSet();
+            int digestAlgorithmLimit = Properties.asInteger(ContentDigestCache.MAX_DIGEST_ALGORITHMS, 0);
 
             while ((o = digAlgs.readObject()) != null)
             {
@@ -167,6 +168,8 @@ public class CMSSignedDataParser
                     if (calculator != null)
                     {
                         this.digests.put(algId.getAlgorithm(), calculator);
+
+                        ContentDigestCache.checkLimit(digestAlgorithmLimit, this.digests.size());
                     }
                 }
                 catch (OperatorCreationException e)
