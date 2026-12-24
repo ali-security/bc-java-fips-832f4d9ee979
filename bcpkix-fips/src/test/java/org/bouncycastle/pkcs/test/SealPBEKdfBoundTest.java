@@ -41,7 +41,7 @@ import org.junit.Test;
 
 /**
  * The key-derivation cost parameters of a password-protected PKCS#8 / PEM private key (the PBKDF2
- * iteration count and scrypt N/r of PBES2, the PBKDF1 iteration count of PKCS#5 v1.5 PBES1, and the
+ * iteration count and scrypt N/r/p of PBES2, the PBKDF1 iteration count of PKCS#5 v1.5 PBES1, and the
  * PKCS#12 KDF iteration count of the PKCS#12 PBE schemes) travel
  * in the unauthenticated encrypted-key container, so they must be bounded before the key derivation
  * runs rather than honouring an attacker-chosen CPU / memory cost.
@@ -388,6 +388,79 @@ public class SealPBEKdfBoundTest
         assertRejected(withScryptCost(encInfo, BigInteger.valueOf(1024), BigInteger.valueOf(-8), BigInteger.ONE),
             pkcsDecryptor(), "invalid scrypt parameters");
         assertRejected(withScryptCost(encInfo, BigInteger.ONE.shiftLeft(31), BigInteger.valueOf(8), BigInteger.ONE),
+            pkcsDecryptor(), "invalid scrypt parameters");
+    }
+
+    @Test
+    public void testScryptParallelizationBound()
+        throws Exception
+    {
+        // scrypt also allocates ~128 * r * p bytes for its B array, so the parallelization
+        // parameter p is held to the same memory budget as N. A genuine key with p exactly at
+        // the bound (128 * r * p = 1 MiB) still decrypts, one byte less of budget refuses it.
+        PKCS8EncryptedPrivateKeyInfo encInfo = scryptEncrypted(16, 8, 1024);
+
+        String old = setProperty(PBE_MAX_SCRYPT_MEMORY, Integer.toString(1024 * 1024));
+        try
+        {
+            assertDecrypts(encInfo, pkcsDecryptor());
+
+            System.setProperty(PBE_MAX_SCRYPT_MEMORY, Integer.toString(1024 * 1024 - 1));
+
+            assertRejected(encInfo, pkcsDecryptor(), "scrypt cost parameters require more than 1048575 bytes");
+        }
+        finally
+        {
+            restoreProperty(PBE_MAX_SCRYPT_MEMORY, old);
+        }
+    }
+
+    @Test
+    public void testScryptParallelizationDefaultBound()
+        throws Exception
+    {
+        // N = 16, r = 8, p = 2^21 declares 2 GiB for the B array, above the 1 GiB default bound
+        PKCS8EncryptedPrivateKeyInfo encInfo = withScryptCost(scryptEncrypted(16, 8, 1),
+            BigInteger.valueOf(16), BigInteger.valueOf(8), BigInteger.ONE.shiftLeft(21));
+
+        assertRejected(encInfo, pkcsDecryptor(), "scrypt cost parameters require more than 1073741824 bytes");
+    }
+
+    @Test
+    public void testScryptParallelizationEngineCeiling()
+        throws Exception
+    {
+        // attacker-crafted scrypt parameters: tiny N, but p at the engine's ceiling for r = 1
+        // (Integer.MAX_VALUE / 1024), which needs 128 * r * p = 256 MiB for the B array alone.
+        // With a 64 MiB budget this has to be refused before any allocation is attempted.
+        PKCS8EncryptedPrivateKeyInfo encInfo = withScryptCost(scryptEncrypted(16, 8, 1),
+            BigInteger.valueOf(2), BigInteger.ONE, BigInteger.valueOf(Integer.MAX_VALUE / 1024));
+
+        String old = setProperty(PBE_MAX_SCRYPT_MEMORY, Integer.toString(64 * 1024 * 1024));
+        try
+        {
+            assertRejected(encInfo, pkcsDecryptor(), "scrypt cost parameters require more than 67108864 bytes");
+        }
+        finally
+        {
+            restoreProperty(PBE_MAX_SCRYPT_MEMORY, old);
+        }
+    }
+
+    @Test
+    public void testScryptDodgyParallelizationParameter()
+        throws Exception
+    {
+        PKCS8EncryptedPrivateKeyInfo encInfo = scryptEncrypted(16, 8, 1);
+
+        assertRejected(withScryptCost(encInfo, BigInteger.valueOf(16), BigInteger.valueOf(8), BigInteger.ZERO),
+            pkcsDecryptor(), "invalid scrypt parameters");
+        assertRejected(withScryptCost(encInfo, BigInteger.valueOf(16), BigInteger.valueOf(8), BigInteger.valueOf(-1)),
+            pkcsDecryptor(), "invalid scrypt parameters");
+        assertRejected(withScryptCost(encInfo, BigInteger.valueOf(16), BigInteger.valueOf(8), BigInteger.ONE.shiftLeft(31)),
+            pkcsDecryptor(), "invalid scrypt parameters");
+        // does not fit in an int, so would otherwise be silently truncated by intValue()
+        assertRejected(withScryptCost(encInfo, BigInteger.valueOf(16), BigInteger.valueOf(8), BigInteger.ONE.shiftLeft(32).add(BigInteger.ONE)),
             pkcsDecryptor(), "invalid scrypt parameters");
     }
 
