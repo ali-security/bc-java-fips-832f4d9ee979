@@ -5,8 +5,13 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Collection;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.StringTokenizer;
 
 import org.bouncycastle.asn1.ASN1Encoding;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.cmp.PKIFailureInfo;
 import org.bouncycastle.asn1.cms.Attribute;
 import org.bouncycastle.asn1.cms.AttributeTable;
 import org.bouncycastle.asn1.cms.CMSAttributes;
@@ -19,6 +24,7 @@ import org.bouncycastle.asn1.ess.SigningCertificateV2;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.tsp.TSTInfo;
 import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
 import org.bouncycastle.asn1.x509.Certificate;
 import org.bouncycastle.asn1.x509.GeneralName;
 import org.bouncycastle.asn1.x509.IssuerSerial;
@@ -31,11 +37,13 @@ import org.bouncycastle.cms.CMSSignedData;
 import org.bouncycastle.cms.SignerId;
 import org.bouncycastle.cms.SignerInformation;
 import org.bouncycastle.cms.SignerInformationVerifier;
+import org.bouncycastle.operator.DefaultDigestAlgorithmIdentifierFinder;
 import org.bouncycastle.operator.DigestCalculator;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Store;
+import org.bouncycastle.util.Strings;
 
 /**
  * Carrier class for a TimeStampToken.
@@ -53,7 +61,15 @@ public class TimeStampToken
      */
     private static final String TSP_ALLOW_INCONSISTENT_SIGNING_TIME = "org.bouncycastle.tsp.allow_inconsistent_signing_time";
 
+    /**
+     * The hash algorithms {@link #validate(SignerInformationVerifier)} accepts for a token's message
+     * imprint, as a comma separated list of digest names or dotted OIDs (for example "SHA-256,SHA-384,SHA-512").
+     * If not set, {@link TSPAlgorithms#ALLOWED} is used. Read via {@link Properties#getPropertyValue(String)}.
+     */
+    private static final String TSP_ALLOWED_IMPRINT_ALGORITHMS = "org.bouncycastle.tsp.allowed_imprint_algorithms";
+
     private static final long SIGNING_TIME_ALLOWANCE = 60 * 1000L;
+    private static final DefaultDigestAlgorithmIdentifierFinder DIGEST_FINDER = new DefaultDigestAlgorithmIdentifierFinder();
 
     CMSSignedData tsToken;
 
@@ -227,11 +243,16 @@ public class TimeStampToken
      * accuracy plus one minute, unless the "org.bouncycastle.tsp.allow_inconsistent_signing_time" property is set.
      * </p>
      * <p>
+     * The message imprint must also use a hash algorithm in {@link TSPAlgorithms#ALLOWED}, or in the list
+     * given by the "org.bouncycastle.tsp.allowed_imprint_algorithms" property if it is set.
+     * </p>
+     * <p>
      * A successful call to validate means all the above are true.
      * </p>
      *
      * @param sigVerifier the content verifier create the objects required to verify the CMS object in the timestamp.
-     * @throws TSPException if an exception occurs in processing the token.
+     * @throws TSPException if an exception occurs in processing the token, or the imprint algorithm property
+     * names an unknown digest.
      * @throws TSPValidationException if the certificate or signature fail to be valid, or the signing-time
      * attribute disagrees with genTime.
      * @throws IllegalArgumentException if the sigVerifierProvider has no associated certificate.
@@ -240,6 +261,68 @@ public class TimeStampToken
         SignerInformationVerifier sigVerifier)
         throws TSPException, TSPValidationException
     {
+        validate(sigVerifier, getDefaultImprintAlgorithms());
+    }
+
+    private static Set getDefaultImprintAlgorithms()
+        throws TSPException
+    {
+        // bc-fips Properties has no asKeySet, so the comma separated list is split here
+        String names = Properties.getPropertyValue(TSP_ALLOWED_IMPRINT_ALGORITHMS);
+        Set algorithms = new HashSet();
+
+        if (names != null)
+        {
+            for (StringTokenizer sTok = new StringTokenizer(names, ","); sTok.hasMoreTokens();)
+            {
+                String name = sTok.nextToken().trim();
+                if (name.length() != 0)
+                {
+                    algorithms.add(findImprintAlgorithm(name));
+                }
+            }
+        }
+
+        return algorithms.isEmpty() ? TSPAlgorithms.ALLOWED : algorithms;
+    }
+
+    /**
+     * Resolve a digest name (case insensitive) or dotted OID from the allowed imprint algorithms property.
+     */
+    private static ASN1ObjectIdentifier findImprintAlgorithm(String name)
+        throws TSPException
+    {
+        AlgorithmIdentifier algId = DIGEST_FINDER.find(Strings.toUpperCase(name));
+
+        if (algId == null)
+        {
+            throw new TSPException("unknown digest algorithm in " + TSP_ALLOWED_IMPRINT_ALGORITHMS + ": " + name);
+        }
+
+        return algId.getAlgorithm();
+    }
+
+    /**
+     * Validate the time stamp token, as for {@link #validate(SignerInformationVerifier)}, but accepting a
+     * message imprint calculated with any of the passed in hash algorithms.
+     *
+     * @param sigVerifier the content verifier create the objects required to verify the CMS object in the timestamp.
+     * @param allowedImprintAlgorithms the OIDs of the hash algorithms acceptable for the message imprint.
+     * @throws TSPException if an exception occurs in processing the token.
+     * @throws TSPValidationException if the imprint algorithm is not allowed (failure code badAlg), or the
+     * certificate or signature fail to be valid, or the signing-time attribute disagrees with genTime.
+     * @throws IllegalArgumentException if the sigVerifierProvider has no associated certificate.
+     */
+    public void validate(
+        SignerInformationVerifier sigVerifier,
+        Set allowedImprintAlgorithms)
+        throws TSPException, TSPValidationException
+    {
+        if (!allowedImprintAlgorithms.contains(tstInfo.getMessageImprintAlgOID()))
+        {
+            throw new TSPValidationException("message imprint algorithm not allowed.", PKIFailureInfo.badAlg);
+        }
+
         checkSigningTime();
 
         if (!sigVerifier.hasAssociatedCertificate())
