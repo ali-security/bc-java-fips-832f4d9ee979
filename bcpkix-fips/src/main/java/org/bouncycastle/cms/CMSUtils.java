@@ -18,6 +18,7 @@ import org.bouncycastle.asn1.ASN1Encodable;
 import org.bouncycastle.asn1.ASN1EncodableVector;
 import org.bouncycastle.asn1.ASN1Encoding;
 import org.bouncycastle.asn1.ASN1InputStream;
+import org.bouncycastle.asn1.ASN1Null;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.ASN1SequenceParser;
@@ -43,6 +44,7 @@ import org.bouncycastle.asn1.ocsp.OCSPResponse;
 import org.bouncycastle.asn1.ocsp.OCSPResponseStatus;
 import org.bouncycastle.asn1.oiw.OIWObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
+import org.bouncycastle.asn1.pkcs.RC2CBCParameter;
 import org.bouncycastle.asn1.rosstandart.RosstandartObjectIdentifiers;
 import org.bouncycastle.asn1.sec.SECObjectIdentifiers;
 import org.bouncycastle.asn1.x509.AlgorithmIdentifier;
@@ -56,6 +58,7 @@ import org.bouncycastle.operator.GenericKey;
 import org.bouncycastle.operator.OutputAEADEncryptor;
 import org.bouncycastle.operator.OutputEncryptor;
 import org.bouncycastle.util.Arrays;
+import org.bouncycastle.util.Properties;
 import org.bouncycastle.util.Store;
 import org.bouncycastle.util.Strings;
 import org.bouncycastle.util.io.Streams;
@@ -564,6 +567,71 @@ class CMSUtils
     static ASN1Set getAttrBERSet(CMSAttributeTableGenerator gen)
     {
         return (gen != null) ? new BERSet(gen.getAttributes(Collections.EMPTY_MAP).toASN1EncodableVector()) : null;
+    }
+
+    /**
+     * Whether a CMS AuthenticatedData message without authenticated attributes may carry a non-zero
+     * initialisation vector for a CBC-MAC (des-ede3-cbc or rc2-cbc as its macAlgorithm). Default false.
+     * <p>
+     * RFC 5652 sec. 9.2 makes the eContent octets alone the MAC input when authAttrs are absent, so
+     * nothing covers the IV carried in the macAlgorithm parameters: the same difference XORed into the
+     * IV and the first content block leaves a CBC-MAC unchanged. BC therefore writes these MACs with a
+     * zero IV and refuses a non-zero one when authenticated attributes are absent; set to "true" to read
+     * such messages, as written by earlier BC releases, accepting that their first eight content bytes
+     * are not protected. A message with authenticated attributes is unaffected, as those bind the content.
+     * Read via {@link Properties#isOverrideSet(String)}.
+     */
+    static final String CMS_ALLOW_UNAUTHENTICATED_CBC_MAC_IV = "org.bouncycastle.cms.allow_unauthenticated_cbc_mac_iv";
+
+    /**
+     * Return true if the MAC algorithm is a CBC-MAC (des-ede3-cbc or rc2-cbc) whose parameters carry
+     * an IV that is not all zeroes. Without authenticated attributes nothing covers that IV, and a
+     * difference XORed into it and into the first content block leaves the MAC unchanged.
+     */
+    static boolean hasNonZeroCBCMacIV(AlgorithmIdentifier macAlg)
+    {
+        ASN1ObjectIdentifier algorithm = macAlg.getAlgorithm();
+        if (!CMSAlgorithm.DES_EDE3_CBC.equals(algorithm) && !CMSAlgorithm.RC2_CBC.equals(algorithm))
+        {
+            return false;
+        }
+
+        ASN1Encodable params = macAlg.getParameters();
+        if (params == null || params instanceof ASN1Null)
+        {
+            return false;
+        }
+
+        byte[] iv = CMSAlgorithm.RC2_CBC.equals(algorithm)
+            ? RC2CBCParameter.getInstance(params).getIV()
+            : ASN1OctetString.getInstance(params).getOctets();
+
+        return !Arrays.areAllZeroes(iv, 0, iv.length);
+    }
+
+    /**
+     * Refuse a CBC-MAC with a non-zero IV for a message without authenticated attributes, unless
+     * {@link #CMS_ALLOW_UNAUTHENTICATED_CBC_MAC_IV} is set.
+     */
+    static void checkUnauthenticatedMacIV(AlgorithmIdentifier macAlg)
+        throws CMSException
+    {
+        boolean nonZeroIV;
+        try
+        {
+            nonZeroIV = hasNonZeroCBCMacIV(macAlg);
+        }
+        catch (RuntimeException e)
+        {
+            // IllegalArgumentException from getInstance(), or a ClassCastException/IndexOutOfBounds from
+            // this version's RC2CBCParameter, which casts the SEQUENCE elements without checking them
+            throw new CMSException("malformed MAC algorithm parameters: " + e.getMessage(), e);
+        }
+
+        if (nonZeroIV && !Properties.isOverrideSet(CMS_ALLOW_UNAUTHENTICATED_CBC_MAC_IV))
+        {
+            throw new CMSException("CBC-MAC with a non-zero IV requires authenticated attributes");
+        }
     }
 
     static byte[] encodeObj(

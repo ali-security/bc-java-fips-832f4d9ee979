@@ -33,7 +33,7 @@ import org.bouncycastle.util.io.TeeOutputStream;
  *      ByteArrayOutputStream  bOut = new ByteArrayOutputStream();
  *
  *      OutputStream out = edGen.open(
- *                              bOut, new JceCMSMacCalculatorBuilder(CMSAlgorithm.DES_EDE3_CBC).setProvider("BC").build());*
+ *                              bOut, new JceCMSMacCalculatorBuilder(PKCSObjectIdentifiers.id_hmacWithSHA256).setProvider("BC").build());
  *      out.write(data);
  *
  *      out.close();
@@ -134,6 +134,11 @@ public class CMSAuthenticatedDataStreamGenerator
         throws CMSException
     {
         this.macCalculator = macCalculator;
+
+        if (digestCalculator == null)
+        {
+            CMSUtils.checkUnauthenticatedMacIV(macCalculator.getAlgorithmIdentifier());
+        }
 
         try
         {

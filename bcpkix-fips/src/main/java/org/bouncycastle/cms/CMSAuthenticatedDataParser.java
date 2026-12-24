@@ -161,6 +161,8 @@ public class CMSAuthenticatedDataParser
             //
             // read the authenticated content info
             //
+            CMSUtils.checkUnauthenticatedMacIV(this.macAlg);
+
             ContentInfoParser data = authData.getEncapsulatedContentInfo();
             CMSReadable readable = new CMSProcessableInputStream(
                 ((ASN1OctetStringParser)data.getContent(BERTags.OCTET_STRING)).getOctetStream());

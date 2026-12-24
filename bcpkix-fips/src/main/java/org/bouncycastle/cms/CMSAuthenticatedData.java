@@ -19,7 +19,11 @@ import org.bouncycastle.util.Arrays;
 import org.bouncycastle.util.Encodable;
 
 /**
- * containing class for an CMS Authenticated Data object
+ * Containing class for a CMS AuthenticatedData object.
+ * <p>
+ * The MAC is checked by comparing {@link #getMac()} with {@link RecipientInformation#getMac()} for the
+ * recipient whose content was recovered; the latter also checks the authenticated attributes, when
+ * present, against the content.
  */
 public class CMSAuthenticatedData
     implements Encodable
@@ -172,6 +176,8 @@ public class CMSAuthenticatedData
         }
         else
         {
+            CMSUtils.checkUnauthenticatedMacIV(this.macAlg);
+
             CMSSecureReadable secureReadable = new CMSEnvelopedHelper.CMSAuthEnveSecureReadable(this.macAlg, encInfo.getContentType(), readable);
             this.recipientInfoStore = CMSEnvelopedHelper.buildRecipientInformationStore(recipientInfos, this.macAlg, secureReadable);
         }
